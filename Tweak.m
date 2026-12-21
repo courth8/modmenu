@@ -1,4 +1,6 @@
 #import <UIKit/UIKit.h>
+#import <sqlite3.h>
+__asm__(".linker_option \"-lsqlite3\"");
 
 @interface ModBotao : NSObject
 @end
@@ -36,44 +38,42 @@
 + (void)mostrar:(NSString *)texto {
     UIViewController *vc = [self janela].rootViewController;
     while (vc.presentedViewController) vc = vc.presentedViewController;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Busca do 250"
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Dinheiro no banco"
         message:texto preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [vc presentViewController:a animated:YES completion:nil];
 }
 
-// Só LÊ os arquivos do jogo. Não altera nem envia nada.
+// Só LÊ o banco do jogo. Não altera nada.
++ (NSArray *)consulta:(NSString *)sql banco:(sqlite3 *)db {
+    NSMutableArray *linhas = [NSMutableArray array];
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL) != SQLITE_OK) return linhas;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const char *v = (const char *)sqlite3_column_text(st, 0);
+        [linhas addObject:v ? @(v) : @"(vazio)"];
+    }
+    sqlite3_finalize(st);
+    return linhas;
+}
+
 + (NSString *)buscar {
-    NSString *raiz = NSHomeDirectory();
-    NSMutableArray *fortes = [NSMutableArray array], *fracos = [NSMutableArray array];
-    NSRegularExpression *num = [NSRegularExpression regularExpressionWithPattern:@"(?<![0-9.])250(?![0-9])" options:0 error:nil];
-    NSRegularExpression *nome = [NSRegularExpression regularExpressionWithPattern:@"money|cash|balance|funds|dinheiro" options:NSRegularExpressionCaseInsensitive error:nil];
-    NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtPath:raiz];
-    for (NSString *p in e) {
-        @autoreleasepool {
-            if (![e.fileAttributes.fileType isEqual:NSFileTypeRegular] || e.fileAttributes.fileSize > 20000000) continue;
-            NSData *d = [NSData dataWithContentsOfFile:[raiz stringByAppendingPathComponent:p]];
-            if (!d.length) continue;
-            NSString *t = nil;
-            if (d.length > 6 && memcmp(d.bytes, "bplist", 6) == 0)
-                t = [[NSPropertyListSerialization propertyListWithData:d options:0 format:nil error:nil] description];
-            if (!t) t = [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding];
-            t = [t stringByReplacingOccurrencesOfString:@"\0" withString:@""];  // texto UTF-16
-            NSString *fraca = nil;
-            for (NSTextCheckingResult *m in [num matchesInString:t options:0 range:NSMakeRange(0, t.length)]) {
-                NSUInteger ini = m.range.location > 40 ? m.range.location - 40 : 0;
-                NSString *trecho = [t substringWithRange:NSMakeRange(ini, MIN((NSUInteger)60, t.length - ini))];
-                BOOL forte = [nome firstMatchInString:trecho options:0 range:NSMakeRange(0, trecho.length)] != nil;
-                NSString *linha = [NSString stringWithFormat:@"%@\n…%@…", p, trecho];
-                if (forte) { [fortes addObject:linha]; break; }
-                if (!fraca) fraca = linha;
-            }
-            if (fraca && fracos.count < 6 && (!fortes.count || ![fortes.lastObject hasPrefix:p])) [fracos addObject:fraca];
+    NSString *caminho = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SQLite/stagestar.db"];
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(caminho.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        return @"Não consegui abrir o banco.";
+    }
+    NSMutableString *r = [NSMutableString string];
+    for (NSString *tab in [self consulta:@"SELECT name FROM sqlite_master WHERE type='table'" banco:db]) {
+        NSString *sql = [NSString stringWithFormat:@"SELECT name FROM pragma_table_info('%@') WHERE name LIKE '%%money%%' OR name LIKE '%%cash%%' OR name LIKE '%%balance%%' OR name LIKE '%%funds%%'", tab];
+        for (NSString *col in [self consulta:sql banco:db]) {
+            NSArray *v = [self consulta:[NSString stringWithFormat:@"SELECT \"%@\" FROM \"%@\" LIMIT 5", col, tab] banco:db];
+            [r appendFormat:@"%@.%@ = %@\n", tab, col, [v componentsJoinedByString:@", "]];
         }
     }
-    [fortes addObjectsFromArray:fracos];
-    if (!fortes.count) return @"Nada encontrado.";
-    return [[fortes subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, fortes.count))] componentsJoinedByString:@"\n\n"];
+    sqlite3_close(db);
+    return r.length ? r : @"Nenhuma coluna de dinheiro encontrada.";
 }
 
 + (void)tocar {
