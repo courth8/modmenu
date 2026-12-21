@@ -35,52 +35,72 @@ __asm__(".linker_option \"-lsqlite3\"");
     [w addSubview:b];
 }
 
++ (NSString *)caminho:(NSString *)nome {
+    return [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SQLite"] stringByAppendingPathComponent:nome];
+}
+
 + (void)mostrar:(NSString *)texto {
     UIViewController *vc = [self janela].rootViewController;
     while (vc.presentedViewController) vc = vc.presentedViewController;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Dinheiro no banco"
-        message:texto preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Mod menu" message:texto preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [vc presentViewController:a animated:YES completion:nil];
 }
 
-// Só LÊ o banco do jogo. Não altera nada.
-+ (NSArray *)consulta:(NSString *)sql banco:(sqlite3 *)db {
-    NSMutableArray *linhas = [NSMutableArray array];
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL) != SQLITE_OK) return linhas;
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        const char *v = (const char *)sqlite3_column_text(st, 0);
-        [linhas addObject:v ? @(v) : @"(vazio)"];
+// Guarda uma cópia do banco original (só na primeira vez)
++ (BOOL)backup:(sqlite3 *)db {
+    NSString *destino = [self caminho:@"stagestar-backup.db"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:destino]) return YES;
+    sqlite3 *copia = NULL;
+    BOOL ok = NO;
+    if (sqlite3_open(destino.UTF8String, &copia) == SQLITE_OK) {
+        sqlite3_backup *b = sqlite3_backup_init(copia, "main", db, "main");
+        if (b) {
+            ok = sqlite3_backup_step(b, -1) == SQLITE_DONE;
+            sqlite3_backup_finish(b);
+        }
     }
-    sqlite3_finalize(st);
-    return linhas;
+    sqlite3_close(copia);
+    if (!ok) [NSFileManager.defaultManager removeItemAtPath:destino error:nil];
+    return ok;
 }
 
-+ (NSString *)buscar {
-    NSString *caminho = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SQLite/stagestar.db"];
++ (NSString *)definirDinheiro:(long long)valor {
     sqlite3 *db = NULL;
-    if (sqlite3_open_v2(caminho.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
-        sqlite3_close(db);
-        return @"Não consegui abrir o banco.";
-    }
-    NSMutableString *r = [NSMutableString string];
-    for (NSString *tab in [self consulta:@"SELECT name FROM sqlite_master WHERE type='table'" banco:db]) {
-        NSString *sql = [NSString stringWithFormat:@"SELECT name FROM pragma_table_info('%@') WHERE name LIKE '%%money%%' OR name LIKE '%%cash%%' OR name LIKE '%%balance%%' OR name LIKE '%%funds%%'", tab];
-        for (NSString *col in [self consulta:sql banco:db]) {
-            NSArray *v = [self consulta:[NSString stringWithFormat:@"SELECT \"%@\" FROM \"%@\" LIMIT 5", col, tab] banco:db];
-            [r appendFormat:@"%@.%@ = %@\n", tab, col, [v componentsJoinedByString:@", "]];
+    NSString *r = @"Não consegui abrir o banco.";
+    if (sqlite3_open_v2([self caminho:@"stagestar.db"].UTF8String, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK) {
+        sqlite3_busy_timeout(db, 3000);
+        if (![self backup:db]) {
+            r = @"O backup falhou, então não alterei nada.";
+        } else {
+            NSString *sql = [NSString stringWithFormat:@"UPDATE career_state SET money = %lld", valor];
+            r = sqlite3_exec(db, sql.UTF8String, NULL, NULL, NULL) == SQLITE_OK
+                ? @"Feito! Feche o jogo por completo e abra de novo."
+                : [NSString stringWithFormat:@"Erro: %s", sqlite3_errmsg(db)];
         }
     }
     sqlite3_close(db);
-    return r.length ? r : @"Nenhuma coluna de dinheiro encontrada.";
+    return r;
 }
 
 + (void)tocar {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *r = [self buscar];
-        dispatch_async(dispatch_get_main_queue(), ^{ [self mostrar:r]; });
-    });
+    UIViewController *vc = [self janela].rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Dinheiro"
+        message:@"Digite o novo valor" preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t) {
+        t.keyboardType = UIKeyboardTypeNumberPad;
+        t.placeholder = @"10000";
+    }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Aplicar" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        long long valor = a.textFields.firstObject.text.longLongValue;
+        if (valor <= 0) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+            [self mostrar:[self definirDinheiro:valor]];
+        });
+    }]];
+    [vc presentViewController:a animated:YES completion:nil];
 }
 
 @end
